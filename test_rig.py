@@ -206,11 +206,10 @@ class Loop(Case):
         self.assertEqual(len(set(ids)), 3)  # the server reused c0
         self.assertEqual([m["tool_call_id"] for m in third if m["role"] == "tool"], ids)
         again = rig.open_session(self.cwd, 1)
-        old, first = self.fake.requests, self.fake
+        old = self.fake.requests
         agent = self.agent(say("Resumed."), session=again)
         self.assertTrue(self.ask(agent, "more"))
         self.assertPrefix(old + self.fake.requests)
-        self.assertIsNot(first, self.fake)
 
     def test_reasoning_key_is_kept(self):
         agent = self.agent(say("a", think="why", key="reasoning"), say("b"))
@@ -232,7 +231,7 @@ class Loop(Case):
         self.assertIn("not valid JSON", results[0])
         self.assertRegex(results[1], "missing command.*unknown cmd")
         self.assertIn("Unknown tool", results[2])
-        self.assertIn("offset must be a integer", results[3])
+        self.assertIn("offset must be of type integer", results[3])
 
     def test_argument_conversion(self):
         schema = rig.BUILTIN_TOOLS[0].parameters
@@ -284,7 +283,6 @@ class Loop(Case):
         agent = self.agent(say("word " * 400, pause=0.01), say("back"))
         agent.submit(rig.user_message("queued?"))
         threading.Timer(0.4, lambda: setattr(self, "queued", agent.stop())).start()
-        agent.lock.acquire(), agent.steer, agent.lock.release()
         agent.later.append(rig.user_message("keep me"))
         start = time.monotonic()
         self.assertFalse(agent.run())
@@ -300,11 +298,10 @@ class Loop(Case):
             time.sleep(1.5)
             return say("late")
         agent = self.agent(slow)
-        threading.Timer(0.2, agent_stop := lambda: agent.stop()).start()
+        threading.Timer(0.2, agent.stop).start()
         start = time.monotonic()
         self.assertFalse(self.ask(agent, "go"))
         self.assertLess(time.monotonic() - start, 1)
-        self.assertTrue(callable(agent_stop))
 
     def test_abort_tool(self):
         agent = self.agent(say(calls=[("bash", {"command": "sleep 30"}), ("bash", {"command": "touch no"})]), say("ok"))
@@ -353,8 +350,6 @@ class Loop(Case):
         self.assertTrue(msgs[-1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
         agent.model.vision = False
         self.ask(agent, "blind")
-        self.assertIsInstance(self.fake.requests[2]["messages"][6]["content"] if len(
-            self.fake.requests[2]["messages"]) > 6 else "", str)
         self.assertNotIn("image_url", json.dumps(self.fake.requests[2]["messages"]))
 
     def test_think_levels(self):

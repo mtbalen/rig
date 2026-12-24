@@ -13,6 +13,13 @@ dependency (prompt_toolkit), four tools: read, bash, edit, write. It talks to an
 
 `/help` lists commands and keys.
 
+It is new and experimental. It has been run live with llama-server and briefly with mlx_lm.server; Ollama and LM Studio
+support follows their documentation and is only tested against a fake server. It was developed on macOS.
+
+Needs [uv](https://docs.astral.sh/uv/), which fetches Python and prompt_toolkit by itself:
+
+    ln -s "$PWD/rig.py" ~/.local/bin/rig
+
 ## Approval is not a sandbox
 
 In the default `guard` mode rig asks before commands that look dangerous (sudo, recursive or forced deletes, disk
@@ -71,3 +78,7 @@ Sessions are append-only JSONL trees in `~/.local/share/rig/sessions/` (or `$RIG
 ## Tests
 
 `./test_rig.py`, or name classes to run some of them: `./test_rig.py Guard Edit`. No model is needed.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

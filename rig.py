@@ -265,8 +265,8 @@ class Endpoint:
                         return
                     try:
                         event = json.loads(data)
-                    except ValueError:
-                        raise ServerError(f"bad stream data from server: {data[:200]!r}")
+                    except ValueError as exc:
+                        raise ServerError(f"bad stream data from server: {data[:200]!r}") from exc
                     if isinstance(event, dict) and event.get("error"):
                         raise self.http_error(0, data)
                     yield event
@@ -928,7 +928,7 @@ def check_arguments(schema: dict, args: dict) -> tuple[dict, str]:
         elif kind == "string" and not isinstance(value, str):
             value = None
         if value is None:
-            problems.append(f"{key} must be a {kind}")
+            problems.append(f"{key} must be of type {kind}")
         else:
             out[key] = value
     if problems:
@@ -2378,8 +2378,8 @@ class TUI(UI):
             if not skill:
                 return self.error(f"no skill {name[6:]!r}")
             body = front_matter(skill[1].read_text(errors="replace"))[1].strip()
-            return self.send(f"Use the skill {name[6:]} ({skill[1]}):\n\n{body}" + (f"\n\nTask: {args}" if args else ""),
-                             later)
+            task = f"\n\nTask: {args}" if args else ""
+            return self.send(f"Use the skill {name[6:]} ({skill[1]}):\n\n{body}{task}", later)
         prompts = load_prompts(self.cwd)
         if name in prompts:
             return self.send(expand_prompt(prompts[name], args), later)
@@ -2441,7 +2441,8 @@ class TUI(UI):
                 self.models = discover(self.cfg, self.url)[0]
             if not args:
                 for n, m in enumerate(self.models, 1):
-                    mark = "*" if (m.id, m.server.label) == (self.agent.model.id, self.agent.model.server.label) else " "
+                    now = self.agent.model
+                    mark = "*" if (m.id, m.server.label) == (now.id, now.server.label) else " "
                     size = kilo(m.ctx) if m.ctx_known else "?"
                     self.show(f"{mark}{n:>3}  {m.name}  ({m.server.kind} {m.server.label}, context {size}"
                               f"{', vision' if m.vision else ''}{'' if m.loaded else ', not loaded'})")
@@ -2696,7 +2697,6 @@ class TUI(UI):
                     self.handle(text, self.later)
                 except (RigError, OSError) as exc:
                     self.error(str(exc))
-            self.app = prompt.app
             for abort in list(self.shells):
                 abort.set()
             if self.asking:

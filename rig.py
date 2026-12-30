@@ -47,6 +47,7 @@ DEFAULTS: dict[str, Any] = {
     "think": "default",
     "approval": "guard",
     "show_thinking": False,
+    "save": False,                 # keep conversations and typed messages on disk
     "read_timeout": 1800,          # seconds of silence tolerated while the server works
     "guard_extra": [],             # extra regexes that make guard mode ask
 }
@@ -1381,6 +1382,8 @@ def load_config() -> dict:
         cfg.update(user)
     if cfg["think"] not in THINK_LEVELS or cfg["approval"] not in APPROVAL_MODES:
         raise RigError(f"{path}: think must be one of {THINK_LEVELS}, approval one of {APPROVAL_MODES}")
+    if not isinstance(cfg["save"], bool):
+        raise RigError(f"{path}: save must be true or false")
     for pattern in cfg["guard_extra"]:
         try:
             re.compile(pattern)
@@ -2124,6 +2127,7 @@ class TUI(UI):
         self.show_thinking = cfg["show_thinking"]
         self.agent: Agent = None  # type: ignore[assignment]
         self.app: Any = None
+        self.loop: Any = None  # app.loop is None between two prompts
         self.partial, self.partial_kind = "", ""
         self.md = Markdown()
         self.pending = ""
@@ -2237,12 +2241,12 @@ class TUI(UI):
         self.flush()
         ask = {"why": reason, "done": threading.Event(), "answer": (False, ""), "draft": None}
         self.asking = ask
-        self.app.loop.call_soon_threadsafe(self._stash_draft, ask)
+        self.loop.call_soon_threadsafe(self._stash_draft, ask)
         while not ask["done"].wait(0.1):
             if abort.is_set():
                 break
         self.asking = None
-        self.app.loop.call_soon_threadsafe(self._restore_draft, ask)
+        self.loop.call_soon_threadsafe(self._restore_draft, ask)
         return ask["answer"]
 
     def _stash_draft(self, ask: dict) -> None:
@@ -2486,13 +2490,13 @@ class TUI(UI):
 
     def cmd_new(self, args: str) -> None:
         def job() -> None:
-            self.use_session(Session(self.cwd, self.agent.session.path is not None))
+            self.use_session(Session(self.cwd, self.cfg["save"]))
             self.notice("new session")
         self.exclusive(job)
 
     def cmd_clear(self, args: str) -> None:
         def job() -> None:
-            self.use_session(Session(self.cwd, self.agent.session.path is not None))
+            self.use_session(Session(self.cwd, self.cfg["save"]))
             self.flush()
             self.show("\x1b[H\x1b[2J\x1b[3J" + styled("2", "new session"))  # screen, then scrollback
         self.exclusive(job)
@@ -2544,7 +2548,7 @@ class TUI(UI):
             def edit() -> None:
                 if not self.app.current_buffer.text:
                     self.app.current_buffer.insert_text(text)
-            self.app.loop.call_soon_threadsafe(edit)
+            self.loop.call_soon_threadsafe(edit)
             self.notice(f"branched from before message {args}; files are not reverted")
         self.exclusive(job)
 
@@ -2658,6 +2662,8 @@ class TUI(UI):
         return keys
 
     async def main(self, first: str) -> None:
+        import asyncio
+
         from prompt_toolkit import PromptSession
         from prompt_toolkit.completion import Completer, Completion
         from prompt_toolkit.history import FileHistory, InMemoryHistory
@@ -2674,7 +2680,7 @@ class TUI(UI):
                     yield Completion(text, start, display=label)
 
         history: Any = InMemoryHistory()
-        if self.agent.session.path:
+        if self.cfg["save"]:
             DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
             path = DATA_DIR / "history"
             path.touch(mode=0o600)
@@ -2688,6 +2694,7 @@ class TUI(UI):
             style=Style.from_dict({"dim": "ansibrightblack", "ask": "ansiyellow bold", "prompt": "ansiblue bold",
                                    "busy": "ansibrightblack", "bottom-toolbar": "noreverse ansibrightblack"}))
         self.app = prompt.app
+        self.loop = asyncio.get_running_loop()
         self.app.ttimeoutlen, self.app.timeoutlen = 0.05, 0.2
         with patch_stdout(raw=True):
             m = self.agent.model
@@ -2744,10 +2751,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--think", choices=THINK_LEVELS)
     p.add_argument("--ask", action="store_true", help="ask before every command and file change")
     p.add_argument("--yolo", action="store_true", help="never ask")
-    p.add_argument("--no-session", action="store_true", help="do not save this conversation")
+    p.add_argument("--save", action="store_true", help="save this conversation, so that -c and -r can reopen it")
+    p.add_argument("--no-session", action="store_true", help="save nothing, even with -c or \"save\" in config.json")
     args = p.parse_args(argv)
     if args.ask and args.yolo:
         p.error("--ask and --yolo exclude each other")
+    if args.save and args.no_session:
+        p.error("--save and --no-session exclude each other")
     if (args.json or args.quiet) and not args.print:
         p.error("--json and -q need -p")
     return args
@@ -2790,6 +2800,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg["think"] = args.think
     if args.ask or args.yolo:
         cfg["approval"] = "ask" if args.ask else "yolo"
+    if args.save or args.no_session:
+        cfg["save"] = args.save
     text = " ".join(args.message)
     if args.print:
         text = "\n\n".join(t for t in (text, piped_stdin().strip()) if t)
@@ -2803,7 +2815,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cont and list_sessions(cwd):
         session = open_session(cwd, 1)
     else:
-        session = Session(cwd, not args.no_session)
+        session = Session(cwd, cfg["save"])
     if args.no_session:
         session.path = None
 

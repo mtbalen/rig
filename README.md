@@ -7,7 +7,8 @@ dependency (prompt_toolkit), four tools: read, bash, edit, write. It talks to an
     rig                          # interactive, in the current directory
     rig "fix the failing test"   # interactive, with a first message
     git diff | rig -p "review"   # answer once; -q for the answer only, --json for events
-    rig -c                       # continue the latest session here; -r lists, -r 2 opens
+    rig --save                   # keep this conversation on disk (off by default)
+    rig -c                       # continue the latest saved session here; -r lists, -r 2 opens
     rig -m gemma --think low     # pick a model by part of its name
     rig --url http://other-host:8081/v1    # another server (key in RIG_API_KEY)
 
@@ -54,7 +55,7 @@ follows the effort but cannot be turned off, so `off` also sends effort `low`.
 In `~/.config/rig/` (or `$RIG_CONFIG`):
 
 - `config.json`: any of `ports`, `url`, `model`, `context`, `max_tokens`, `think`, `approval`, `show_thinking`,
-  `read_timeout`, `guard_extra` (regexes that also make guard ask)
+  `save`, `read_timeout`, `guard_extra` (regexes that also make guard ask)
 - `AGENTS.md`: instructions for every project. `AGENTS.md` or `CLAUDE.md` in the working directory and its parents are
   read too. `SYSTEM.md` replaces the built-in system prompt.
 - `prompts/name.md` becomes `/name`, with `$1`, `$2` and `$ARGUMENTS`
@@ -72,7 +73,11 @@ def setup(rig):
 
 A project can add `.rig/prompts` and `.rig/skills`.
 
-Sessions are append-only JSONL trees in `~/.local/share/rig/sessions/` (or `$RIG_DATA`), readable only by you.
+Conversations are not saved unless you start rig with `--save` or set `"save": true` in `config.json`. The history of
+typed messages follows the same setting. Reopening a saved session with `-c`, `-r` or `/resume` goes on adding to it;
+`--no-session` prevents that for `-c` and `-r`. Bash output too long to show is still written to a temporary log.
+
+Saved sessions are append-only JSONL trees in `~/.local/share/rig/sessions/` (or `$RIG_DATA`), readable only by you.
 `/fork` and `/tree` move around the conversation; they do not revert files.
 
 ## Tests

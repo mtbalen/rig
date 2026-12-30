@@ -825,14 +825,29 @@ class Cli(Case):
 
     def test_json_continue_and_quiet(self):
         fake = self.server(say("One."), say("Two."), say("Three."))
-        r = self.rig("--url", fake.url, "-p", "--json", "a")
+        r = self.rig("--url", fake.url, "-p", "--json", "--save", "a")
         self.assertEqual(json.loads(r.stdout.splitlines()[-1])["text"], "One.")
         r = self.rig("--url", fake.url, "-p", "-q", "-c", "b")
         self.assertEqual((r.stdout, r.stderr), ("Two.\n", ""))
         self.assertEqual(len(fake.requests[1]["messages"]), 4)
         self.assertRegex(self.rig("-r").stdout, r"1  .*  a\n")
-        self.rig("--url", fake.url, "-p", "--no-session", "c")
+        self.rig("--url", fake.url, "-p", "c")
         self.assertEqual(len(rig.list_sessions(self.cwd)), 1)
+
+    def test_saves_only_when_asked(self):
+        fake = self.server(*[say("Ok.")] * 4)
+        go = ("--url", fake.url, "-p", "-q")
+        self.rig(*go, "a")
+        self.assertEqual(rig.list_sessions(self.cwd), [])
+        with config(**{"config.json": '{"save": true}'}):
+            self.rig(*go, "--no-session", "b")
+            self.assertEqual(rig.list_sessions(self.cwd), [])
+            self.rig(*go, "c")
+            [path] = rig.list_sessions(self.cwd)
+            size = path.stat().st_size
+            self.rig(*go, "-c", "--no-session", "d")
+            self.assertEqual(path.stat().st_size, size)
+        self.assertEqual(self.rig("--save", "--no-session", "-p", "x").returncode, 2)
 
     def test_errors(self):
         r = self.rig("--url", "http://127.0.0.1:9/v1", "-p", "x")
@@ -911,7 +926,7 @@ class Interactive(Case):
         return term
 
     def test_chat_commands_and_quit(self):
-        t = self.start(say("Hello **bold** there.\n"), say("Next."))
+        t = self.start(say("Hello **bold** there.\n"), say("Next."), args=["--save"])
         t.send("hi\r", "Hello bold there.")
         t.send("/model\r", "context 32.8K, vision")
         t.send("/thi\t", "/think")
@@ -932,8 +947,16 @@ class Interactive(Case):
         self.assertIn("\x1b[2J", t.raw)
         t.send("two\r", "Second.")
         self.assertEqual([m["content"] for m in self.fake.requests[1]["messages"][1:]], ["two"])
-        t.send("/exit\r", "session saved")
+        t.send("/session\r", "not saved")
+        history = rig.DATA_DIR / "history"
+        before = history.read_bytes() if history.exists() else b""
+        t.send("/exit\r")
+        t.pump(1)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(t.pid, 0)[1]), 0)
+        self.assertNotIn("session saved", t.text)
+        self.assertEqual(rig.list_sessions(self.cwd), [])
+        self.assertEqual(history.read_bytes() if history.exists() else b"", before)
+        self.assertNotIn(b"+two", before)
 
     def test_first_message_and_shell(self):
         t = self.start(say("Started."), say("Seen."), args=["begin here"])
@@ -950,7 +973,7 @@ class Interactive(Case):
         t.send("go\r", "$ sleep 1.5")
         t.send("steer me\r", "next: steer me")
         t.send("queue me\x1b\r", "later: queue me")
-        t.wait("word word")
+        t.wait("word")  # repaints send only what changed, so words may arrive singly
         self.assertEqual(self.fake.requests[1]["messages"][-1]["content"], "steer me")
         t.send("\x1b", "aborted")
         self.assertTrue(self.fake.hangup.wait(3))

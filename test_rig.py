@@ -925,6 +925,16 @@ class Interactive(Case):
         t.send("\x04", "session saved")
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(t.pid, 0)[1]), 0)
 
+    def test_clear_and_exit(self):
+        t = self.start(say("First."), say("Second."))
+        t.send("one\r", "First.")
+        t.send("/clear\r", "new session")
+        self.assertIn("\x1b[2J", t.raw)
+        t.send("two\r", "Second.")
+        self.assertEqual([m["content"] for m in self.fake.requests[1]["messages"][1:]], ["two"])
+        t.send("/exit\r", "session saved")
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(t.pid, 0)[1]), 0)
+
     def test_first_message_and_shell(self):
         t = self.start(say("Started."), say("Seen."), args=["begin here"])
         t.wait("Started.")

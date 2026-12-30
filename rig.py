@@ -2087,11 +2087,12 @@ class PlainUI(UI):
 COMMANDS = {
     "help": "show commands and keys", "model": "list models, or switch: /model <n or name>",
     "think": "thinking level: " + "|".join(THINK_LEVELS), "approve": "approval mode: " + "|".join(APPROVAL_MODES),
-    "new": "start a new session", "resume": "list sessions, or open one: /resume <n>",
+    "new": "start a new session", "clear": "clear the screen and start a new session",
+    "resume": "list sessions, or open one: /resume <n>",
     "tree": "show branches, or go to the end of one: /tree <n>",
     "fork": "branch from before message n (files are not reverted)", "compact": "summarise older context now",
     "session": "session details", "reload": "reread config, instructions, prompts, skills and extensions",
-    "quit": "leave",
+    "quit": "leave", "exit": "leave",
 }
 KEYS = """Enter sends, or steers after the current step   Alt+Enter queues for when it finishes
 Esc aborts and returns queued text   Ctrl+J newline   Ctrl+G editor   Shift+Tab thinking level
@@ -2489,6 +2490,13 @@ class TUI(UI):
             self.notice("new session")
         self.exclusive(job)
 
+    def cmd_clear(self, args: str) -> None:
+        def job() -> None:
+            self.use_session(Session(self.cwd, self.agent.session.path is not None))
+            self.flush()
+            self.show("\x1b[H\x1b[2J\x1b[3J" + styled("2", "new session"))  # screen, then scrollback
+        self.exclusive(job)
+
     def cmd_resume(self, args: str) -> None:
         if not args.isdigit():
             return self.show(describe_sessions(self.cwd))
@@ -2564,6 +2572,8 @@ class TUI(UI):
 
     def cmd_quit(self, args: str) -> None:
         self.quit = True
+
+    cmd_exit = cmd_quit
 
     # ---- main loop
 

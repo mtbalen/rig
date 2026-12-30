@@ -948,6 +948,16 @@ class Interactive(Case):
         t.send("\r", "After.")
         self.assertEqual(self.fake.requests[2]["messages"][-1]["content"], "queue me")
 
+    def test_focus_reports_do_not_abort(self):
+        t = self.start(say(calls=[("bash", {"command": "sleep 1; echo fin$((1+1))"})]), say("After."))
+        t.send("go\r", "$ sleep 1")
+        t.send("\x1b[O")
+        t.pump(0.3)
+        t.send("\x1b[I", "After.")
+        self.assertIn("fin2", self.fake.requests[1]["messages"][-1]["content"])
+        self.assertNotIn("aborted", t.text)
+        self.assertNotIn("[O", t.text)
+
     def test_approval(self):
         self.put("keep", "x")
         t = self.start(say(calls=[("bash", {"command": "rm -f keep"})]), say(calls=[("bash", {"command": "rm -f keep"})]),

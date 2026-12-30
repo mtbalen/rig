@@ -2651,6 +2651,8 @@ class TUI(UI):
         from prompt_toolkit import PromptSession
         from prompt_toolkit.completion import Completer, Completion
         from prompt_toolkit.history import FileHistory, InMemoryHistory
+        from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
+        from prompt_toolkit.keys import Keys
         from prompt_toolkit.patch_stdout import patch_stdout
         from prompt_toolkit.styles import Style
 
@@ -2667,6 +2669,8 @@ class TUI(UI):
             path = DATA_DIR / "history"
             path.touch(mode=0o600)
             history = FileHistory(str(path))
+        # Terminal focus reports (out, in). Unknown to prompt_toolkit, which would read them as Esc and abort.
+        ANSI_SEQUENCES.update({"\x1b[O": Keys.Ignore, "\x1b[I": Keys.Ignore})
         prompt = PromptSession(
             message=self.prompt_message, bottom_toolbar=self.toolbar, key_bindings=self.bindings(), multiline=True,
             completer=RigCompleter(), complete_while_typing=False, history=history, erase_when_done=True,

@@ -26,6 +26,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 TMP = tempfile.TemporaryDirectory(prefix="rigtest-")
@@ -799,6 +800,26 @@ def setup(rig):
         self.assertLess(text.index("project rule"), text.index("sub rule"))
         self.assertNotIn("not this one", text)
         self.assertIn("deploy: Ship it", text)
+
+    def test_slash_loads_a_skill(self):
+        for name in ("deploy", "fix", "model"):
+            self.put(f".rig/skills/{name}/SKILL.md", f"---\nname: {name}\ndescription: d\n---\n{name} body")
+        with config(**{"prompts__fix.md": "the prompt"}):
+            tui = rig.TUI(rig.load_config(), self.cwd, [], None)
+            tui.agent = mock.Mock(ext=mock.Mock(commands={}))
+            tui.send, tui.error = mock.Mock(), mock.Mock()
+            for typed, expected in (("/deploy to prod", "deploy body\n\nTask: to prod"), ("/skill:deploy", "deploy body"),
+                                    ("/fix", "the prompt"), ("/skill:fix", "fix body")):
+                tui.handle(typed)
+                self.assertTrue(tui.send.call_args[0][0].endswith(expected), typed)
+            for typed in ("/skill:nope", "/nope"):
+                tui.handle(typed)
+                self.assertIn("nope", tui.error.call_args[0][0])
+            self.assertEqual(tui.send.call_count, 4)
+            offered = [row[0] for row in tui.complete_words("/")]
+        self.assertIn("/deploy", offered)
+        self.assertNotIn("/skill:deploy", offered)
+        self.assertLess({"/fix", "/skill:fix", "/model", "/skill:model"}, set(offered))
 
     def test_config_errors(self):
         for bad in ("{", "[]", '{"nope": 1}', '{"think": "huge"}', '{"guard_extra": ["("]}'):

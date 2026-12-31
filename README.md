@@ -59,8 +59,8 @@ In `~/.config/rig/` (or `$RIG_CONFIG`):
 - `AGENTS.md`: instructions for every project. `AGENTS.md` or `CLAUDE.md` in the working directory and its parents are
   read too. `SYSTEM.md` replaces the built-in system prompt.
 - `prompts/name.md` becomes `/name`, with `$1`, `$2` and `$ARGUMENTS`
-- `skills/name/SKILL.md` with `name` and `description` front matter; the model reads it when relevant, `/skill:name`
-  forces it
+- `skills/name/SKILL.md` with `name` and `description` front matter; the model reads it when relevant, `/name` forces
+  it (`/skill:name` if a command or prompt has the same name)
 - `extensions/*.py`, loaded only from here and never from a project:
 
 ```python

@@ -2378,17 +2378,22 @@ class TUI(UI):
             return getattr(self, "cmd_" + name)(args)
         if name in self.agent.ext.commands:
             return self.start_command(name, args)
-        if name.startswith("skill:"):
-            skill = load_skills(self.cwd).get(name[6:])
-            if not skill:
-                return self.error(f"no skill {name[6:]!r}")
-            body = front_matter(skill[1].read_text(errors="replace"))[1].strip()
-            task = f"\n\nTask: {args}" if args else ""
-            return self.send(f"Use the skill {name[6:]} ({skill[1]}):\n\n{body}{task}", later)
         prompts = load_prompts(self.cwd)
         if name in prompts:
             return self.send(expand_prompt(prompts[name], args), later)
+        skill = name.removeprefix("skill:")
+        if found := load_skills(self.cwd).get(skill):
+            body = front_matter(found[1].read_text(errors="replace"))[1].strip()
+            task = f"\n\nTask: {args}" if args else ""
+            return self.send(f"Use the skill {skill} ({found[1]}):\n\n{body}{task}", later)
+        if skill != name:
+            return self.error(f"no skill {skill!r}")
         self.error(f"unknown command /{name}; try /help")
+
+    def skill_command(self, name: str) -> str:
+        """/name, or /skill:name where a command or prompt already has that name."""
+        taken = name in COMMANDS or name in self.agent.ext.commands or name in load_prompts(self.cwd)
+        return f"/skill:{name}" if taken else f"/{name}"
 
     def start_command(self, name: str, args: str) -> None:
         def job() -> None:
@@ -2437,7 +2442,7 @@ class TUI(UI):
         rows = [(f"/{k}", v) for k, v in COMMANDS.items()]
         rows += [(f"/{k}", v[1]) for k, v in sorted(self.agent.ext.commands.items())]
         rows += [(f"/{k}", "prompt") for k in sorted(load_prompts(self.cwd)) if k not in COMMANDS]
-        rows += [(f"/skill:{k}", v[0]) for k, v in sorted(load_skills(self.cwd).items())]
+        rows += [(self.skill_command(k), v[0]) for k, v in sorted(load_skills(self.cwd).items())]
         self.show("\n".join(f"  {k:<12} {one_line(v, 90)}" for k, v in rows) + "\n\n" + KEYS)
 
     def cmd_model(self, args: str) -> None:
@@ -2585,7 +2590,7 @@ class TUI(UI):
         """(replacement, start offset, label) candidates for the text before the cursor."""
         if re.fullmatch(r"/\S*", text):
             names = [*COMMANDS, *self.agent.ext.commands, *load_prompts(self.cwd),
-                     *(f"skill:{s}" for s in load_skills(self.cwd))]
+                     *(self.skill_command(s)[1:] for s in load_skills(self.cwd))]
             return [(f"/{n}", -len(text), f"/{n}") for n in dict.fromkeys(names) if n.startswith(text[1:])]
         match = re.search(r'(?:^|\s)@("?)([^"]*)$', text)
         if not match or (not match.group(1) and re.search(r"(?<!\\)\s", match.group(2))):

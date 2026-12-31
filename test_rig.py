@@ -821,6 +821,34 @@ def setup(rig):
         self.assertNotIn("/skill:deploy", offered)
         self.assertLess({"/fix", "/skill:fix", "/model", "/skill:model"}, set(offered))
 
+    def test_markdown(self):
+        def lines(text, width=40):
+            md = rig.Markdown()
+            out = [row for line in text.split("\n") for row in md.feed(line, width)] + md.end(width)
+            return [rig.ANSI_RE.sub("", row) for row in out if row]
+        self.assertEqual(lines("- one two three four five", 20), ["• one two three four", "  five"])
+        self.assertEqual(lines("**a b** *c* `d *e*` 2*3*4 [f\\]](fern://open?path=/x&page=2)"), ["a b c d *e* 2*3*4 f]"])
+        self.assertEqual(lines("[x](javascript:alert)"), ["[x](javascript:alert)"])
+        self.assertIn("\x1b]8;;fern://open?path=/x\x1b\\", rig.inline("[a](fern://open?path=/x)"))
+        self.assertEqual(lines("```\n" + "x " * 30 + "\n| a |\n```"), ["x " * 30, "| a |"])  # code is left alone
+        self.assertEqual(lines("| A | B |\n|---|--:|\n| x | **y** |\nend"), ["A  B", "─  ─", "x  y", "end"])
+        self.assertEqual(lines("| A | B |\n| x"), ["| A | B |", "| x"])  # not a table after all
+        table = "| Point | Evidence |\n|---|---|\n| Notice | " + "long words here " * 8 + "|"
+        self.assertLessEqual(max(map(len, lines(table, 30))), 30)
+        self.assertEqual(" ".join(lines(table, 30)).count("words"), 8)
+
+    def test_long_skill_is_not_shown(self):
+        self.put(".rig/skills/deploy/SKILL.md", "---\nname: deploy\n---\nsecret steps")
+        with config():
+            tui = rig.TUI(rig.load_config(), self.cwd, [], None)
+            tui.agent = mock.Mock(ext=mock.Mock(commands={}), running=False, submit=mock.Mock(return_value=False))
+            tui.show = mock.Mock()
+            tui.handle("/deploy to prod")
+        shown = str(tui.show.call_args_list)
+        self.assertIn("/deploy", shown)
+        self.assertNotIn("secret", shown)
+        self.assertIn("secret steps", str(tui.agent.submit.call_args))
+
     def test_config_errors(self):
         for bad in ("{", "[]", '{"nope": 1}', '{"think": "huge"}', '{"guard_extra": ["("]}'):
             with config(**{"config.json": bad}), self.assertRaises(rig.RigError):
@@ -943,7 +971,7 @@ class Interactive(Case):
         term = Terminal(["--url", self.fake.url, *args], self.cwd)
         self.addCleanup(term.close)
         term.wait("/help for keys")
-        term.wait("guard |")
+        term.wait("guard ·")
         return term
 
     def test_chat_commands_and_quit(self):

@@ -103,6 +103,13 @@ def one_line(text: str, width: int = 100) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+def shorten(text: str, width: int, tail: bool = False) -> str:
+    """Cut to the width with its spacing kept, losing the end, or the beginning for its tail."""
+    if len(text) <= width:
+        return text
+    return "…" + text[len(text) - width + 1:] if tail else text[: width - 1] + "…"
+
+
 def kilo(n: int) -> str:
     return f"{n / 1000:.1f}K" if 1000 <= n < 100000 else f"{n // 1000}K" if n >= 1000 else str(n)
 
@@ -2025,28 +2032,109 @@ def colour_diff(diff: str, limit: int = 80) -> str:
     return "\n".join(out)
 
 
+LINK = r"\[(?:\\.|[^\]\\])+\]\((?:https?|fern|file|mailto):[^\s()]*(?:\([^\s()]*\)[^\s()]*)*\)"
+INLINE_RE = re.compile(rf"(`[^`]+`|{LINK})")
+ITEM_RE = re.compile(r"(\s*)([-*+]|\d+[.)]) +(.*)")
+RULE_RE = re.compile(r"\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$")
+
+
+def cells(text: str) -> int:
+    """Columns the text takes on screen."""
+    from prompt_toolkit.utils import get_cwidth
+    return get_cwidth(ANSI_RE.sub("", text))
+
+
+def wrap(text: str, width: int) -> list[str]:
+    """Break between words. inline() styles each word by itself, so a break never cuts a style in two."""
+    rows, used = [""], 0
+    for n, word in enumerate(text.split(" ")):
+        size = cells(word)
+        if used and used + 1 + size > width:
+            rows.append(word)
+            used = size
+        else:
+            rows[-1] += " " * (n > 0) + word
+            used += (n > 0) + size
+    return rows
+
+
+def inline(text: str) -> str:
+    """Code, links, bold and italics."""
+    def each(code: str, words: str) -> str:
+        return re.sub(r"\S+", lambda m: styled(code, m.group()), words)
+
+    parts = INLINE_RE.split(text)
+    for n, part in enumerate(parts):
+        if n % 2 and part[0] == "`":
+            parts[n] = each("36", part[1:-1])
+        elif n % 2:
+            label, url = part[1:-1].split("](", 1)
+            label = re.sub(r"\\(.)", r"\1", label)
+            if os.environ.get("TERM_PROGRAM") == "Apple_Terminal":  # shows no links of this kind
+                parts[n] = f"{label} ({url})"
+            else:
+                parts[n] = re.sub(r"\S+", lambda m: f"\x1b]8;;{url}\x1b\\{styled('34', m.group())}\x1b]8;;\x1b\\", label)
+        else:
+            part = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", lambda m: each("1", m.group(1)), part)
+            parts[n] = re.sub(r"(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])", lambda m: each("3", m.group(1)), part)
+    return "".join(parts)
+
+
 class Markdown:
-    """Light styling, one line at a time."""
+    """Light styling, one line at a time. Table rows are held back until the table ends."""
 
     def __init__(self) -> None:
         self.fence = False
+        self.rows: list[str] = []
 
-    def line(self, text: str) -> str:
+    def feed(self, text: str, width: int) -> list[str]:
+        if not self.fence and text.lstrip().startswith("|"):
+            self.rows.append(text)
+            return []
+        return self.end(width) + self.line(text, width)
+
+    def line(self, text: str, width: int) -> list[str]:
         if text.lstrip().startswith("```"):
             self.fence = not self.fence
-            return styled("2", text)
+            return [""]
         if self.fence:
-            return styled("36", text)
+            return [styled("36", text) if text else " "]  # never wrapped, so that it copies as it was
         if re.match(r"#{1,6} ", text):
-            return styled("1", text.lstrip("# "))
-        text = re.sub(r"^(\s*)[-*] ", r"\1• ", text)
-        parts = re.split(r"(`[^`]+`)", text)
-        for n, part in enumerate(parts):
-            if n % 2:
-                parts[n] = styled("36", part[1:-1])
-            else:
-                parts[n] = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", lambda m: styled("1", m.group(1)), part)
-        return "".join(parts)
+            return ["", *(styled("1", row) for row in wrap(re.sub(r"[*`]", "", text.lstrip("# ")), width)), ""]
+        if re.fullmatch(r"\s*([-*_])(\s*\1){2,}\s*", text):
+            return [styled("2", "─" * min(width, 40))]
+        first = rest = ""
+        if text.startswith(">"):
+            first = rest = styled("2", "│ ")
+            text = text.lstrip("> ")
+        elif item := ITEM_RE.match(text):
+            mark = "•" if item.group(2) in "-*+" else item.group(2)
+            first, text = f"{item.group(1)}{mark} ", item.group(3)
+            rest = " " * len(first)
+        rows = wrap(inline(text), max(20, width - cells(first)))
+        return [(rest if n else first) + row for n, row in enumerate(rows)]
+
+    def end(self, width: int) -> list[str]:
+        """The table held back, laid out in columns; wide columns wrap."""
+        rows, self.rows = self.rows, []
+        if len(rows) < 2 or not RULE_RE.match(rows[1]):
+            return rows
+        table = [[c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", r.strip().removeprefix("|").removesuffix("|"))]
+                 for r in rows[:1] + rows[2:]]
+        count = max(map(len, table))
+        table = [[inline(c) for c in row] + [""] * (count - len(row)) for row in table]
+        sizes = [max(1, *(cells(row[n]) for row in table)) for n in range(count)]
+        while sum(sizes) + 2 * (count - 1) > width and max(sizes) > 8:
+            sizes[sizes.index(max(sizes))] -= 1
+        out = [""]
+        for n, row in enumerate(table):
+            wrapped = [wrap(c, size) for c, size in zip(row, sizes, strict=True)]
+            for k in range(max(map(len, wrapped))):
+                texts = [c[k] if k < len(c) else "" for c in wrapped]
+                out.append("  ".join(t + " " * (size - cells(t)) for t, size in zip(texts, sizes, strict=True)).rstrip())
+            if n == 0:
+                out.append(styled("2", "  ".join("─" * size for size in sizes)))
+        return out + [""]
 
 
 class PlainUI(UI):
@@ -2097,10 +2185,13 @@ COMMANDS = {
     "session": "session details", "reload": "reread config, instructions, prompts, skills and extensions",
     "quit": "leave", "exit": "leave",
 }
-KEYS = """Enter sends, or steers after the current step   Alt+Enter queues for when it finishes
-Esc aborts and returns queued text   Ctrl+J newline   Ctrl+G editor   Shift+Tab thinking level
-Ctrl+T show thinking   Ctrl+D quit   !cmd runs and shows the model   !!cmd keeps it private
-@image.png attaches an image   Tab completes / and @"""
+KEYS = {
+    "Enter": "send; while rig is working, steer it after the current step",
+    "Alt+Enter": "queue for when it finishes", "Esc": "stop, and get queued text back",
+    "Ctrl+J": "new line", "Ctrl+G": "write in your editor", "Ctrl+T": "show or hide thinking",
+    "Shift+Tab": "thinking level", "Tab": "complete / and @", "Ctrl+D": "quit",
+    "!cmd": "run it and show the model; !!cmd keeps it private", "@image.png": "attach an image",
+}
 ATTACH_RE = re.compile(r'(?<!\S)@(?:"([^"]+)"|((?:\\.|[^\s\\])+))')
 
 
@@ -2130,6 +2221,8 @@ class TUI(UI):
         self.loop: Any = None  # app.loop is None between two prompts
         self.partial, self.partial_kind = "", ""
         self.md = Markdown()
+        self.last = ""               # what was shown last, for the blank line between different things
+        self.doing, self.since = "", 0.0
         self.pending = ""
         self.later = False
         self.inline = ""             # state of an inline <think> block: "", "maybe", "in", "out"
@@ -2144,6 +2237,21 @@ class TUI(UI):
     def show(self, text: str = "") -> None:
         sys.stdout.write(text + "\n")
         sys.stdout.flush()
+
+    def gap(self, kind: str) -> None:
+        """One blank line between things of different kinds."""
+        if self.last != kind:
+            self.show()
+        self.last = kind
+
+    def now(self, doing: str) -> None:
+        """What the line above the prompt says is going on, timed from when it began."""
+        if doing != self.doing:
+            self.doing, self.since = doing, time.monotonic()
+
+    @property
+    def width(self) -> int:
+        return max(20, shutil.get_terminal_size().columns - 1)
 
     def redraw(self) -> None:
         if self.app:
@@ -2161,9 +2269,18 @@ class TUI(UI):
 
     def show_line(self, kind: str, line: str) -> None:
         if kind == "text":
-            self.show(self.md.line(line))
-        elif self.show_thinking:
-            self.show(styled("2;3", line))
+            self.show_text(self.md.feed(line, self.width))
+        elif self.show_thinking and line.strip():
+            self.gap("think")
+            self.show("\n".join(styled("2;3", row) for row in wrap(line, self.width)))
+
+    def show_text(self, rows: list[str]) -> None:
+        for row in rows:
+            if row:
+                self.gap("text")
+                self.show(row)
+            elif self.last == "text":
+                self.last = "blank"  # shown only if more follows
 
     def flush(self) -> None:
         if self.partial:
@@ -2171,6 +2288,7 @@ class TUI(UI):
         self.partial, self.partial_kind = "", ""
 
     def thinking(self, delta: str) -> None:
+        self.now("thinking")
         self.stream("think", delta)
 
     def text(self, delta: str) -> None:
@@ -2190,6 +2308,7 @@ class TUI(UI):
                     return
                 self.inline, delta = "out", self.pending.split("</think>", 1)[1].lstrip("\n")
         if delta:
+            self.now("writing")
             self.stream("text", delta)
 
     def end_message(self, message: dict) -> None:
@@ -2197,7 +2316,9 @@ class TUI(UI):
             self.stream("text", self.pending)
         self.inline = ""
         self.flush()
+        self.show_text(self.md.end(self.width))
         self.md = Markdown()
+        self.now("waiting for the model")
         self.count()
         self.redraw()
 
@@ -2206,35 +2327,47 @@ class TUI(UI):
 
     def tool_start(self, name: str, args: dict) -> None:
         self.flush()
-        self.show(styled("1;33", describe_call(name, args)))
+        self.now("running " + name)
+        self.gap("tool")
+        mark, _, rest = describe_call(name, args).partition(" ")
+        self.show(f"{styled('33', mark)} {rest}")
 
     def tool_end(self, name: str, result: Result) -> None:
         if result.diff and not result.error:
-            self.show(colour_diff(result.diff))
+            self.show("\n".join("  " + row for row in colour_diff(result.diff).split("\n")))
         elif name == "read" and not result.error:
             self.show(styled("2", f"  {len(result.text.splitlines())} lines"))
         else:
             lines = strip_controls(result.text).split("\n")
-            skipped = len(lines) - 12
-            if skipped > 0:
-                self.show(styled("2", f"  … {skipped} earlier lines"))
-            for line in lines[-12:]:
-                self.show(styled("31" if result.error else "2", "  " + line[:400]))
+            # A command's end matters most, another tool's beginning; errors are worth more room.
+            keep, tail = 12 if result.error else 5, name == "bash" or result.error
+            note = [styled("2", f"  … {len(lines) - keep} {'earlier' if tail else 'more'} lines")] if len(lines) > keep else []
+            shown = [styled("31", "  " + line[:400]) if result.error else styled("2", "  " + shorten(line, self.width - 2))
+                     for line in (lines[-keep:] if tail else lines[:keep])]
+            self.show("\n".join(note + shown if tail else shown + note))
+        self.now("waiting for the model")
         self.count()
 
     def user(self, text: str) -> None:
         self.flush()
-        self.show("\n" + "\n".join(styled("1;34", ("> " if n == 0 else "  ") + strip_controls(line))
-                                   for n, line in enumerate(text.split("\n"))))
+        lines = strip_controls(text).split("\n")
+        rows = [row for line in lines[:12] for row in wrap(line, self.width - 2)]
+        self.last = ""
+        self.gap("user")
+        self.show("\n".join(styled("1;34", ("> " if n == 0 else "  ") + row) for n, row in enumerate(rows)))
+        if len(lines) > 12:
+            self.show(styled("2", f"  … {len(lines) - 12} more lines"))
         self.redraw()
 
     def notice(self, text: str) -> None:
         self.flush()
-        self.show(styled("2", f"[{strip_controls(text)}]"))
+        self.gap("note")
+        self.show(styled("2", strip_controls(text)))
 
     def error(self, text: str) -> None:
         self.inline = ""
         self.flush()
+        self.gap("note")
         self.show(styled("31", "error: " + strip_controls(text)))
 
     def confirm(self, name: str, args: dict, reason: str, abort: Abort) -> tuple[bool, str]:
@@ -2265,28 +2398,38 @@ class TUI(UI):
     def prompt_message(self) -> Any:
         from prompt_toolkit.formatted_text import FormattedText
         out: list[tuple[str, str]] = []
-        width = shutil.get_terminal_size().columns
+        width, agent = self.width, self.agent
         if self.partial_kind == "text" and self.partial:
-            out.append(("", self.partial[-width * 4:] + "\n"))
-        elif self.partial_kind == "think":
-            out.append(("class:dim", (self.partial if self.show_thinking else "thinking… " + self.partial)[-width + 2:]
-                        + "\n"))
-        agent = self.agent
+            # Links as they will look when the line is done, not their long addresses.
+            text = re.sub(r"\[([^\]]+)\]\([^\s)]*\)?", r"\1", self.partial)
+            out.append(("", "\n" * (self.last != "text") + "\n".join(wrap(text, width)[-8:]) + "\n"))
+        out.append(("", "\n"))
+        if agent.running and not self.asking:
+            status = f"{self.doing} {time.monotonic() - self.since:.0f}s"
+            tail = shorten(" ".join(self.partial.split()), max(10, width - len(status) - 2), True) \
+                if self.partial_kind == "think" else "Esc stops"
+            out.append(("class:dim", f"{status}  {tail}\n"))
         for label, queue in (("next", agent.steer), ("later", agent.later)):
             for msg in list(queue):
                 out.append(("class:dim", f"{label}: {one_line(content_text(msg['content']), max(20, width - 10))}\n"))
         if self.asking:
             out.append(("class:ask", f"Allow? ({self.asking['why']})  y = yes, n = no, or type a reason to refuse\n"))
-        out.append(("class:busy" if agent.running else "class:prompt", "> "))
+        out.append(("class:busy" if agent.running else "class:arrow", "> "))
         return FormattedText(out)
 
-    def toolbar(self) -> str:
+    def toolbar(self) -> Any:
         agent, (used, speed) = self.agent, self.stats
         ctx = agent.model.ctx
         home = os.path.expanduser("~")
         cwd = "~" + self.cwd[len(home):] if self.cwd.startswith(home) else self.cwd
-        return (f" {agent.model.name} | think {agent.think} | {kilo(used)}/{kilo(ctx)} ({used * 100 // ctx}%)"
-                f" | {speed:.0f} tok/s | {agent.approval} | {cwd} ")
+        full = used * 100 // ctx
+        before = f"{agent.model.name} · "
+        after = "".join(f" · {part}" for part in (
+            f"think {agent.think}" if agent.think != "default" else "", f"{speed:.0f} tok/s" if speed else "",
+            agent.approval) if part) + " · "
+        size = f"{kilo(used)}/{kilo(ctx)} {full}%"
+        room = max(10, self.width - len(before + size + after))
+        return [("", before), ("class:ask" if full >= 75 else "", size), ("", after + shorten(cwd, room, True))]
 
     # ---- actions
 
@@ -2302,22 +2445,26 @@ class TUI(UI):
         self.worker = threading.Thread(target=body, daemon=True)
         self.worker.start()
 
-    def send(self, text: str, later: bool = False) -> None:
+    def send(self, text: str, later: bool = False, typed: str = "") -> None:
+        """typed: what to show instead, when a prompt or skill stands behind a short command."""
         images, problems = attachments(text, self.cwd, self.agent.model.vision)
         for problem in problems:
             self.notice(problem)
         # Shown before the worker starts, so it cannot land below the reply.
         running = self.agent.running
         if not running:
-            self.user(text)
+            self.user(typed or text)
+            self.now("waiting for the model")
         if self.agent.submit(user_message(text, images), later):
             if running:
-                self.user(text)
+                self.user(typed or text)
             self.start(self.agent.run)
 
     def shell(self, command: str, private: bool) -> None:
         abort = Abort()
         self.shells.add(abort)
+        self.last = ""
+        self.gap("shell")
         self.show(styled("1;35", f"{'!!' if private else '!'} {command}"))
 
         def job() -> None:
@@ -2374,20 +2521,25 @@ class TUI(UI):
         if not match:
             return self.send(text, later)
         name, args = match.group(1), (match.group(2) or "").strip()
+        if name in COMMANDS or name in self.agent.ext.commands:
+            self.last = ""
+            self.gap("note")
+            self.show(styled("1;34", "> " + text))
         if name in COMMANDS:
             return getattr(self, "cmd_" + name)(args)
         if name in self.agent.ext.commands:
             return self.start_command(name, args)
         prompts = load_prompts(self.cwd)
         if name in prompts:
-            return self.send(expand_prompt(prompts[name], args), later)
+            return self.send(expand_prompt(prompts[name], args), later, text)
         skill = name.removeprefix("skill:")
         if found := load_skills(self.cwd).get(skill):
             body = front_matter(found[1].read_text(errors="replace"))[1].strip()
             task = f"\n\nTask: {args}" if args else ""
-            return self.send(f"Use the skill {skill} ({found[1]}):\n\n{body}{task}", later)
+            return self.send(f"Use the skill {skill} ({found[1]}):\n\n{body}{task}", later, text)
         if skill != name:
             return self.error(f"no skill {skill!r}")
+        self.last = ""
         self.error(f"unknown command /{name}; try /help")
 
     def skill_command(self, name: str) -> str:
@@ -2443,7 +2595,9 @@ class TUI(UI):
         rows += [(f"/{k}", v[1]) for k, v in sorted(self.agent.ext.commands.items())]
         rows += [(f"/{k}", "prompt") for k in sorted(load_prompts(self.cwd)) if k not in COMMANDS]
         rows += [(self.skill_command(k), v[0]) for k, v in sorted(load_skills(self.cwd).items())]
-        self.show("\n".join(f"  {k:<12} {one_line(v, 90)}" for k, v in rows) + "\n\n" + KEYS)
+        wide = max(len(k) for k in [*dict(rows), *KEYS]) + 2
+        self.show("\n".join(f"  {styled('36', k.ljust(wide))}{one_line(v, self.width - wide - 2)}" for k, v in rows)
+                  + "\n\n" + "\n".join(f"  {styled('36', k.ljust(wide))}{v}" for k, v in KEYS.items()))
 
     def cmd_model(self, args: str) -> None:
         def job() -> None:
@@ -2523,7 +2677,10 @@ class TUI(UI):
             if msg["role"] == "user":
                 self.user(one_line(text, 300))
             elif msg["role"] == "assistant" and visible(text):
-                self.show("\n".join(map(Markdown().line, strip_controls(visible(text)).split("\n"))))
+                md = Markdown()
+                for line in strip_controls(visible(text)).split("\n"):
+                    self.show_text(md.feed(line, self.width))
+                self.show_text(md.end(self.width))
         self.count()
 
     def cmd_tree(self, args: str) -> None:
@@ -2585,6 +2742,15 @@ class TUI(UI):
     cmd_exit = cmd_quit
 
     # ---- main loop
+
+    def describe(self, command: str) -> str:
+        """A few words on a /command, for the completion menu."""
+        name = command[1:]
+        if name in COMMANDS:
+            return COMMANDS[name]
+        if name in self.agent.ext.commands:
+            return self.agent.ext.commands[name][1]
+        return load_skills(self.cwd).get(name.removeprefix("skill:"), ("prompt",))[0]
 
     def complete_words(self, text: str) -> list[tuple[str, int, str]]:
         """(replacement, start offset, label) candidates for the text before the cursor."""
@@ -2655,6 +2821,21 @@ class TUI(UI):
         def _(event):
             event.current_buffer.open_in_editor()
 
+        @keys.add("tab")
+        def _(event):
+            buf = event.current_buffer
+            found = self.complete_words(buf.document.text_before_cursor)
+            if buf.complete_state and buf.complete_state.current_completion:
+                buf.complete_next()
+            elif len(found) == 1:  # at once: the menu shown while typing may still be on its way
+                buf.cancel_completion()
+                buf.delete_before_cursor(-found[0][1])
+                buf.insert_text(found[0][0])
+            elif buf.complete_state:
+                buf.complete_next()
+            else:
+                buf.start_completion(insert_common_part=True)
+
         @keys.add("s-tab", filter=~has_completions)
         def _(event):
             self.agent.think = THINK_LEVELS[(THINK_LEVELS.index(self.agent.think) + 1) % len(THINK_LEVELS)]
@@ -2671,6 +2852,7 @@ class TUI(UI):
 
         from prompt_toolkit import PromptSession
         from prompt_toolkit.completion import Completer, Completion
+        from prompt_toolkit.filters import Condition
         from prompt_toolkit.history import FileHistory, InMemoryHistory
         from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
         from prompt_toolkit.keys import Keys
@@ -2682,7 +2864,8 @@ class TUI(UI):
         class RigCompleter(Completer):
             def get_completions(self, document, event):
                 for text, start, label in ui.complete_words(document.text_before_cursor):
-                    yield Completion(text, start, display=label)
+                    about = one_line(ui.describe(text), 60) if text.startswith("/") else ""
+                    yield Completion(text, start, display=label, display_meta=about)
 
         history: Any = InMemoryHistory()
         if self.cfg["save"]:
@@ -2694,17 +2877,22 @@ class TUI(UI):
         ANSI_SEQUENCES.update({"\x1b[O": Keys.Ignore, "\x1b[I": Keys.Ignore})
         prompt = PromptSession(
             message=self.prompt_message, bottom_toolbar=self.toolbar, key_bindings=self.bindings(), multiline=True,
-            completer=RigCompleter(), complete_while_typing=False, history=history, erase_when_done=True,
-            prompt_continuation="  ", enable_open_in_editor=False, tempfile_suffix=".md",
-            style=Style.from_dict({"dim": "ansibrightblack", "ask": "ansiyellow bold", "prompt": "ansiblue bold",
-                                   "busy": "ansibrightblack", "bottom-toolbar": "noreverse ansibrightblack"}))
+            completer=RigCompleter(), refresh_interval=1, history=history, erase_when_done=True,
+            prompt_continuation="  ",
+            complete_while_typing=Condition(lambda: self.app.current_buffer.text.startswith("/")), enable_open_in_editor=False, tempfile_suffix=".md",
+            style=Style.from_dict({"dim": "ansibrightblack", "ask": "ansiyellow bold", "arrow": "ansiblue bold",
+                                   "busy": "ansibrightblack", "bottom-toolbar": "noreverse ansibrightblack",
+                                   "completion-menu": "noinherit", "completion-menu.completion": "noinherit",
+                                   "completion-menu.completion.current": "noinherit ansiblue bold",
+                                   "completion-menu.meta.completion": "noinherit ansibrightblack",
+                                   "completion-menu.meta.completion.current": "noinherit ansibrightblack"}))
         self.app = prompt.app
         self.loop = asyncio.get_running_loop()
         self.app.ttimeoutlen, self.app.timeoutlen = 0.05, 0.2
         with patch_stdout(raw=True):
             m = self.agent.model
-            self.show(styled("1", "rig") + f"  {m.name}  {m.server.kind} {m.server.label}  {m.ctx} tokens"
-                      f"{'  vision' if m.vision else ''}   /help for keys")
+            self.show(styled("1", "rig") + f"  {m.name} · {kilo(m.ctx)} context{' · vision' if m.vision else ''}"
+                      + styled("2", "   /help for keys"))
             if m.note:
                 self.notice(m.note)
             if self.agent.session.started:

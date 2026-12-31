@@ -344,6 +344,9 @@ def list_models(server: Endpoint, timeout: float = 3) -> list[Model]:
     if any(r.get("owned_by") == "llamacpp" for r in rows):
         server.kind = "llama.cpp"
         models = llamacpp_models(server, rows)
+    elif any(r.get("owned_by") == "tabbyAPI" for r in rows):
+        server.kind = "tabbyapi"
+        models = tabbyapi_models(server, rows)
     elif isinstance(tags := server.get("/api/tags"), dict) and isinstance(tags.get("models"), list):
         server.kind = "ollama"
         models = ollama_models(server, tags["models"])
@@ -384,6 +387,25 @@ def llamacpp_props(model: Model, path: str) -> None:
         model.set_ctx((props.get("default_generation_settings") or {}).get("n_ctx"))
         if isinstance(props.get("modalities"), dict):
             model.vision = bool(props["modalities"].get("vision"))
+
+
+def tabbyapi_models(server: Endpoint, rows: list[dict]) -> list[Model]:
+    """The listing has no usable context length; /v1/model describes the one loaded model. Its id can
+    be a folder name that differs from the listed one, which only matters if several are listed."""
+    models = [Model(row["id"], server) for row in rows]
+    card = server.get("/v1/model")
+    if not isinstance(card, dict):
+        return models
+    params = card.get("parameters") or {}
+    match = models if len(models) == 1 else [m for m in models if m.id == card.get("id")]
+    for model in models:
+        model.loaded = not match or model in match
+    for model in match:
+        model.set_ctx(params.get("max_seq_len"))
+        if model.ctx_known and isinstance(cache := params.get("cache_size"), int) and cache > 0:
+            model.set_ctx(min(model.ctx, cache))  # a prompt cannot outgrow the cache
+        model.vision = bool(params.get("use_vision"))
+    return models
 
 
 def ollama_models(server: Endpoint, tags: list[dict]) -> list[Model]:
@@ -540,7 +562,7 @@ def activate(model: Model, cfg: dict) -> None:
 
 def refresh_context(model: Model, cfg: dict) -> bool:
     """Some servers only load on the first request; ask again afterwards. True if it changed."""
-    if model.ctx_known or cfg["context"] or model.server.kind not in ("lmstudio", "llama.cpp", "ollama"):
+    if model.ctx_known or cfg["context"] or model.server.kind not in ("lmstudio", "llama.cpp", "ollama", "tabbyapi"):
         return False
     try:
         now = [m for m in list_models(model.server) if m.id == model.id and m.ctx_known]

@@ -724,6 +724,18 @@ class Discovery(Case):
         body = rig.Agent({**rig.DEFAULTS}, models[0], rig.Session(self.cwd), Recorder(), self.cwd).request([])
         self.assertGreater(body["max_tokens"], 8000)  # the server's own default is 512
 
+    def test_tabbyapi_reports_the_loaded_model(self):
+        def rows(*ids):
+            return {"data": [{"id": i, "owned_by": "tabbyAPI", "meta": {"n_ctx": None}} for i in ids]}
+        card = {"id": "b", "parameters": {"max_seq_len": 262144, "cache_size": 262144, "use_vision": True}}
+        only = self.find({"/v1/models": rows("alias"), "/v1/model": card})[0]
+        self.assertEqual((only.ctx, only.ctx_known, only.vision, only.loaded), (262144, True, True, True))
+        a, b = self.find({"/v1/models": rows("a", "b"), "/v1/model": card})
+        self.assertEqual((a.ctx_known, a.loaded, b.ctx, b.loaded), (False, False, 262144, True))
+        card["parameters"]["cache_size"] = 65536
+        self.assertEqual(self.find({"/v1/models": rows("b"), "/v1/model": card})[0].ctx, 65536)
+        self.assertFalse(self.find({"/v1/models": rows("b")})[0].ctx_known)
+
     def test_plain_server_falls_back(self):
         models = self.find({"/v1/models": {"data": [{"id": "org/bge-m3"}, {"id": "nomic-embed-text"}, {"id": "chat"}]}, "/health": []})
         [m] = models

@@ -41,6 +41,7 @@ is already loaded. What it can learn differs:
 | mlx_lm.server | not reported; taken from the model's config.json on this Mac | not supported by the server |
 | Ollama | `/api/ps`, after loading the model | `/api/show` |
 | LM Studio | `/api/v1/models`, loaded instances | same |
+| TabbyAPI | `/v1/model`, for the loaded model | same |
 | anything else | assumes 32768; set `context` in config.json | assumed absent |
 
 Ollama may load a model with a small context and cut prompts silently; rig warns below 16K. Set

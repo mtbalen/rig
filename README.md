@@ -42,6 +42,7 @@ is already loaded. What it can learn differs:
 | Ollama | `/api/ps`, after loading the model | `/api/show` |
 | LM Studio | `/api/v1/models`, loaded instances | same |
 | TabbyAPI | `/v1/model`, for the loaded model | same |
+| Basalt | `/v1/models` and `/props` | same |
 | anything else | assumes 32768; set `context` in config.json | assumed absent |
 
 Ollama may load a model with a small context and cut prompts silently; rig warns below 16K. Set

@@ -736,6 +736,23 @@ class Discovery(Case):
         self.assertEqual(self.find({"/v1/models": rows("b"), "/v1/model": card})[0].ctx, 65536)
         self.assertFalse(self.find({"/v1/models": rows("b")})[0].ctx_known)
 
+    def test_basalt_is_not_taken_for_mlx(self):
+        def row(name, ctx, state):
+            return {"id": name, "owned_by": "basalt", "status": {"value": state}, "meta": {"n_ctx": ctx},
+                    "architecture": {"input_modalities": ["text", "image"]}}
+        routes = {"/v1/models": {"data": [row("a", 1048576, "loaded")]}, "/health": {"status": "ok"},
+                  "/props": {"default_generation_settings": {"n_ctx": 262144}}}
+        [m] = self.find(routes)
+        self.assertEqual((m.ctx, m.ctx_known, m.vision, m.loaded, m.server.kind), (262144, True, True, True, "basalt"))
+        body = rig.Agent({**rig.DEFAULTS}, m, rig.Session(self.cwd), Recorder(), self.cwd).request([])
+        self.assertNotIn("max_tokens", body)
+        routes["/v1/models"] = {"data": [row("a", None, "unloaded"), row("b", 65536, "loaded")]}
+        a, b = self.find(routes)
+        self.assertEqual((a.ctx_known, a.loaded, b.ctx, b.loaded), (False, False, 65536, True))
+        routes["/v1/models"]["data"][0] = row("a", 131072, "loaded")
+        self.assertTrue(rig.refresh_context(a, rig.DEFAULTS))
+        self.assertEqual(a.ctx, 131072)
+
     def test_plain_server_falls_back(self):
         models = self.find({"/v1/models": {"data": [{"id": "org/bge-m3"}, {"id": "nomic-embed-text"}, {"id": "chat"}]}, "/health": []})
         [m] = models

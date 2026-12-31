@@ -344,6 +344,9 @@ def list_models(server: Endpoint, timeout: float = 3) -> list[Model]:
     if any(r.get("owned_by") == "llamacpp" for r in rows):
         server.kind = "llama.cpp"
         models = llamacpp_models(server, rows)
+    elif any(r.get("owned_by") == "basalt" for r in rows):
+        server.kind = "basalt"
+        models = llamacpp_models(server, rows)  # same listing and /props as llama-server
     elif any(r.get("owned_by") == "tabbyAPI" for r in rows):
         server.kind = "tabbyapi"
         models = tabbyapi_models(server, rows)
@@ -562,7 +565,8 @@ def activate(model: Model, cfg: dict) -> None:
 
 def refresh_context(model: Model, cfg: dict) -> bool:
     """Some servers only load on the first request; ask again afterwards. True if it changed."""
-    if model.ctx_known or cfg["context"] or model.server.kind not in ("lmstudio", "llama.cpp", "ollama", "tabbyapi"):
+    if model.ctx_known or cfg["context"] or model.server.kind not in (
+            "lmstudio", "llama.cpp", "basalt", "ollama", "tabbyapi"):
         return False
     try:
         now = [m for m in list_models(model.server) if m.id == model.id and m.ctx_known]
